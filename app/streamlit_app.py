@@ -103,15 +103,16 @@ def handle_generation():
 
 
 def enhance_prompt(original_prompt):
-    model_id = 'anthropic.claude-3-5-sonnet-20240620-v1:0'
+    model_id = 'us.amazon.nova-2-lite-v1:0'
     model_kwargs = {
         "max_tokens": 4096,
         "temperature": 0.1
     }
     model = ChatBedrock(
         model_id=model_id,
+        provider="anthropic",
         model_kwargs=model_kwargs,
-        region_name = 'us-east-1'
+        region_name='us-east-1'
     )
 
     prompt = '''

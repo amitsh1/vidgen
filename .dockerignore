@@ -1,0 +1,8 @@
+.git
+.venv
+venv
+**/__pycache__
+*.pyc
+infrastructure
+**/cdk.out
+.DS_Store
