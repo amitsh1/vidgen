@@ -353,6 +353,7 @@ class StreamlitEcsStack(Stack):
                 )
             ],
         )
+        input_bucket.grant_read(job_status_role)
         output_bucket.grant_read(job_status_role)
         shared_key.grant_decrypt(job_status_role)
         job_status_role.add_to_policy(
@@ -384,6 +385,7 @@ class StreamlitEcsStack(Stack):
             memory_size=256,
             timeout=Duration.seconds(15),
             environment={
+                "INPUT_BUCKET_NAME": input_bucket.bucket_name,
                 "OUTPUT_BUCKET_NAME": output_bucket.bucket_name,
                 "ALLOWED_ORIGIN": frontend_origin,
             },

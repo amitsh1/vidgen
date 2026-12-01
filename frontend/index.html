@@ -111,10 +111,50 @@
             <p>Enter a prompt on the left and start a SageMaker Wan2.1 processing job. Jobs typically take 5–15 minutes for Text-to-Video (1.3B).</p>
           </div>
 
+          <div id="videoSection" class="video-section hidden">
+            <video id="videoPlayer" controls playsinline></video>
+            <div class="video-actions">
+              <a id="downloadLink" class="btn btn-primary" download>Download MP4</a>
+              <span id="completedJobName" class="mono muted"></span>
+            </div>
+          </div>
+
           <div id="progressSection" class="progress-section hidden">
             <div class="job-meta-row">
               <span class="meta-label">Job</span>
               <code id="activeJobName" class="mono"></code>
+            </div>
+            <div class="job-details-grid">
+              <div class="job-detail-chip">
+                <span class="meta-label">Mode</span>
+                <span id="jobMode" class="detail-value">—</span>
+              </div>
+              <div class="job-detail-chip">
+                <span class="meta-label">Instance</span>
+                <span id="jobInstance" class="detail-value mono">—</span>
+              </div>
+              <div class="job-detail-chip">
+                <span class="meta-label">Created</span>
+                <span id="jobCreated" class="detail-value">—</span>
+              </div>
+              <div class="job-detail-chip">
+                <span class="meta-label">Duration</span>
+                <span id="jobDuration" class="detail-value mono">—</span>
+              </div>
+            </div>
+            <div id="jobPromptWrap" class="job-prompt-box hidden">
+              <div class="job-prompt-header">
+                <span class="meta-label">Prompt</span>
+                <div class="job-prompt-actions">
+                  <button id="togglePromptBtn" class="btn btn-ghost btn-xs hidden" type="button">Show more</button>
+                  <button id="copyPromptBtn" class="btn btn-ghost btn-xs" type="button">Copy</button>
+                </div>
+              </div>
+              <p id="jobPromptText" class="job-prompt-text clamped"></p>
+            </div>
+            <div id="jobInputImageWrap" class="job-input-image-wrap hidden">
+              <span class="meta-label">Reference Image</span>
+              <img id="jobInputImage" alt="Job reference image" />
             </div>
             <div class="progress-bar-track">
               <div id="progressBarFill" class="progress-bar-fill" style="width: 0%"></div>
@@ -122,14 +162,6 @@
             <div class="progress-footer">
               <span id="progressMessage">Processing job is running…</span>
               <span id="progressPct" class="mono">0%</span>
-            </div>
-          </div>
-
-          <div id="videoSection" class="video-section hidden">
-            <video id="videoPlayer" controls playsinline></video>
-            <div class="video-actions">
-              <a id="downloadLink" class="btn btn-primary" download>Download MP4</a>
-              <span id="completedJobName" class="mono muted"></span>
             </div>
           </div>
         </div>

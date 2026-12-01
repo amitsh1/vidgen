@@ -3,6 +3,7 @@ const POLL_INTERVAL_MS = 10000;
 
 let apiBaseUrl = "";
 let selectedImage = null; // { filename, base64 }
+let activeJobId = null;
 let pollTimer = null;
 
 const els = {
@@ -24,6 +25,16 @@ const els = {
   emptyStage: document.getElementById("emptyStage"),
   progressSection: document.getElementById("progressSection"),
   activeJobName: document.getElementById("activeJobName"),
+  jobMode: document.getElementById("jobMode"),
+  jobInstance: document.getElementById("jobInstance"),
+  jobCreated: document.getElementById("jobCreated"),
+  jobDuration: document.getElementById("jobDuration"),
+  jobPromptWrap: document.getElementById("jobPromptWrap"),
+  jobPromptText: document.getElementById("jobPromptText"),
+  togglePromptBtn: document.getElementById("togglePromptBtn"),
+  copyPromptBtn: document.getElementById("copyPromptBtn"),
+  jobInputImageWrap: document.getElementById("jobInputImageWrap"),
+  jobInputImage: document.getElementById("jobInputImage"),
   progressBarFill: document.getElementById("progressBarFill"),
   progressMessage: document.getElementById("progressMessage"),
   progressPct: document.getElementById("progressPct"),
@@ -207,12 +218,56 @@ function stopPolling() {
   }
 }
 
+function formatDuration(totalSeconds) {
+  if (typeof totalSeconds !== "number" || Number.isNaN(totalSeconds)) return "—";
+  const mins = Math.floor(totalSeconds / 60);
+  const secs = totalSeconds % 60;
+  return mins > 0 ? `${mins}m ${secs}s` : `${secs}s`;
+}
+
+function formatMode(mode) {
+  if (mode === "image-to-video") return "Image-to-Video";
+  if (mode === "text-to-video") return "Text-to-Video";
+  return "—";
+}
+
 function renderJobState(data) {
   els.emptyStage.classList.add("hidden");
   els.progressSection.classList.remove("hidden");
-  els.activeJobName.textContent = data.instance_type
-    ? `${data.job_name} (${data.instance_type})`
-    : data.job_name;
+  els.activeJobName.textContent = data.job_name;
+  els.jobMode.textContent = formatMode(data.mode);
+  els.jobInstance.textContent = data.instance_type || "—";
+  els.jobCreated.textContent = data.creation_time
+    ? new Date(data.creation_time).toLocaleString()
+    : "—";
+  els.jobDuration.textContent = formatDuration(data.duration_seconds);
+
+  if (data.prompt) {
+    const promptChanged = els.jobPromptText.textContent !== data.prompt;
+    els.jobPromptText.textContent = data.prompt;
+    els.jobPromptWrap.classList.remove("hidden");
+    if (promptChanged) {
+      els.jobPromptText.classList.add("clamped");
+      els.togglePromptBtn.textContent = "Show more";
+    }
+    const isLong = data.prompt.length > 220 || data.prompt.includes("\n");
+    els.togglePromptBtn.classList.toggle("hidden", !isLong);
+  } else {
+    els.jobPromptText.textContent = "";
+    els.jobPromptWrap.classList.add("hidden");
+    els.togglePromptBtn.classList.add("hidden");
+  }
+
+  if (data.input_image_url) {
+    if (els.jobInputImage.src !== data.input_image_url) {
+      els.jobInputImage.src = data.input_image_url;
+    }
+    els.jobInputImageWrap.classList.remove("hidden");
+  } else {
+    els.jobInputImage.removeAttribute("src");
+    els.jobInputImageWrap.classList.add("hidden");
+  }
+
   setStatusBadge(data.status);
 
   const pct = typeof data.progress === "number" ? data.progress : 0;
@@ -238,7 +293,7 @@ function renderJobState(data) {
     showError(`Job ${data.status}: ${data.failure_reason || "Check SageMaker CloudWatch logs for details."}`);
     loadRecentJobs();
   } else {
-    els.progressMessage.textContent = "SageMaker processing job is running (this may take up to an hour)…";
+    els.progressMessage.textContent = "SageMaker processing job is running (this may take several minutes)…";
     els.videoSection.classList.add("hidden");
   }
 }
@@ -255,10 +310,22 @@ async function pollJobOnce(jobName) {
 function startTrackingJob(jobName) {
   stopPolling();
   clearError();
+  activeJobId = jobName;
+  updateActiveJobRowHighlight();
   els.emptyStage.classList.add("hidden");
   els.progressSection.classList.remove("hidden");
   els.videoSection.classList.add("hidden");
+  els.videoPlayer.removeAttribute("src");
   els.activeJobName.textContent = jobName;
+  els.jobMode.textContent = "—";
+  els.jobInstance.textContent = "—";
+  els.jobCreated.textContent = "—";
+  els.jobDuration.textContent = "—";
+  els.jobPromptText.textContent = "";
+  els.jobPromptText.classList.add("clamped");
+  els.togglePromptBtn.textContent = "Show more";
+  els.jobPromptWrap.classList.add("hidden");
+  els.jobInputImageWrap.classList.add("hidden");
   setStatusBadge("InProgress");
   els.progressBarFill.style.width = "5%";
   els.progressPct.textContent = "5%";
@@ -266,6 +333,12 @@ function startTrackingJob(jobName) {
 
   pollJobOnce(jobName);
   pollTimer = setInterval(() => pollJobOnce(jobName), POLL_INTERVAL_MS);
+}
+
+function updateActiveJobRowHighlight() {
+  for (const row of els.jobsList.querySelectorAll(".job-row")) {
+    row.classList.toggle("active", row.dataset.jobName === activeJobId);
+  }
 }
 
 async function loadRecentJobs() {
@@ -282,16 +355,40 @@ async function loadRecentJobs() {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "job-row";
-      const created = job.creation_time
+      btn.dataset.jobName = job.job_name;
+      if (job.job_name === activeJobId) {
+        btn.classList.add("active");
+      }
+
+      const info = document.createElement("div");
+      info.className = "job-row-info";
+
+      if (job.prompt) {
+        const promptEl = document.createElement("span");
+        promptEl.className = "job-row-prompt";
+        promptEl.textContent = job.prompt;
+        promptEl.title = job.prompt;
+        info.appendChild(promptEl);
+      }
+
+      const nameEl = document.createElement("span");
+      nameEl.className = "job-row-name mono";
+      nameEl.textContent = job.job_name;
+      info.appendChild(nameEl);
+
+      const timeEl = document.createElement("span");
+      timeEl.className = "job-row-time";
+      timeEl.textContent = job.creation_time
         ? new Date(job.creation_time).toLocaleString()
         : "";
-      btn.innerHTML = `
-        <div class="job-row-info">
-          <span class="job-row-name mono">${job.job_name}</span>
-          <span class="job-row-time">${created}</span>
-        </div>
-        <span class="status-badge status-${job.status}">${job.status}</span>
-      `;
+      info.appendChild(timeEl);
+
+      const badge = document.createElement("span");
+      badge.className = `status-badge status-${job.status}`;
+      badge.textContent = job.status;
+
+      btn.appendChild(info);
+      btn.appendChild(badge);
       btn.addEventListener("click", () => startTrackingJob(job.job_name));
       els.jobsList.appendChild(btn);
     }
@@ -304,6 +401,25 @@ async function loadRecentJobs() {
 els.enhanceBtn.addEventListener("click", enhancePrompt);
 els.generateBtn.addEventListener("click", generateVideo);
 els.refreshJobsBtn.addEventListener("click", loadRecentJobs);
+
+els.togglePromptBtn.addEventListener("click", () => {
+  const isClamped = els.jobPromptText.classList.toggle("clamped");
+  els.togglePromptBtn.textContent = isClamped ? "Show more" : "Show less";
+});
+
+els.copyPromptBtn.addEventListener("click", async () => {
+  const text = els.jobPromptText.textContent;
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    els.copyPromptBtn.textContent = "Copied!";
+    setTimeout(() => {
+      els.copyPromptBtn.textContent = "Copy";
+    }, 1500);
+  } catch {
+    showError("Could not copy prompt to clipboard.");
+  }
+});
 
 els.dropZone.addEventListener("click", (e) => {
   if (e.target === els.clearImageBtn) return;

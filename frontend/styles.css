@@ -1,4 +1,5 @@
 :root {
+  color-scheme: dark;
   --bg: #0b1020;
   --bg-elevated: #121a2f;
   --bg-card: #16203a;
@@ -102,14 +103,14 @@ body {
 
 .workspace {
   display: grid;
-  grid-template-columns: minmax(340px, 460px) 1fr;
+  grid-template-columns: minmax(320px, 440px) minmax(0, 1fr);
   gap: 24px;
   align-items: start;
 }
 
 @media (max-width: 960px) {
   .workspace {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -117,6 +118,7 @@ body {
   display: flex;
   flex-direction: column;
   gap: 18px;
+  min-width: 0;
 }
 
 .card {
@@ -124,6 +126,7 @@ body {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 20px;
+  min-width: 0;
 }
 
 .card-header,
@@ -185,10 +188,14 @@ textarea,
 
 textarea {
   resize: vertical;
+  max-height: 280px;
 }
 
 .select-input {
   cursor: pointer;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 textarea:focus,
@@ -263,6 +270,12 @@ textarea:focus,
   font-size: 0.8rem;
 }
 
+.btn-xs {
+  padding: 3px 8px;
+  font-size: 0.74rem;
+  border-radius: 6px;
+}
+
 .btn-lg {
   width: 100%;
   padding: 14px 20px;
@@ -315,6 +328,18 @@ textarea:focus,
   gap: 8px;
   font-size: 0.82rem;
   color: var(--muted);
+  min-width: 0;
+}
+
+.preview-meta span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.preview-meta .btn {
+  flex-shrink: 0;
 }
 
 .empty-stage {
@@ -345,11 +370,12 @@ textarea:focus,
 .progress-section {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
   padding: 18px;
   border-radius: 12px;
   background: var(--bg-elevated);
   border: 1px solid var(--border);
+  min-width: 0;
 }
 
 .job-meta-row {
@@ -357,6 +383,106 @@ textarea:focus,
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
+  min-width: 0;
+}
+
+.job-details-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (min-width: 1200px) {
+  .job-details-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+.job-detail-chip {
+  background: rgba(15, 23, 42, 0.65);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.detail-value {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.job-prompt-box {
+  background: rgba(15, 23, 42, 0.65);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.job-prompt-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.job-prompt-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.job-prompt-text {
+  font-size: 0.88rem;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.job-prompt-text.clamped {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  max-height: none;
+}
+
+.job-input-image-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.job-input-image-wrap img {
+  max-height: 160px;
+  max-width: 280px;
+  object-fit: contain;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: #060913;
+}
+
+.job-row-prompt {
+  font-size: 0.86rem;
+  font-weight: 500;
+  color: var(--text);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
 }
 
 .meta-label {
@@ -389,7 +515,7 @@ textarea:focus,
 }
 
 .video-section {
-  margin-top: 16px;
+  margin-bottom: 16px;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -418,6 +544,8 @@ textarea:focus,
   border-radius: 999px;
   text-transform: uppercase;
   letter-spacing: 0.04em;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .status-InProgress {
@@ -440,14 +568,15 @@ textarea:focus,
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-width: 0;
 }
 
 .job-row {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
-  padding: 11px 14px;
+  padding: 12px 14px;
   border-radius: 10px;
   background: var(--bg-elevated);
   border: 1px solid var(--border);
@@ -456,6 +585,8 @@ textarea:focus,
   text-align: left;
   color: var(--text);
   width: 100%;
+  min-width: 0;
+  overflow: hidden;
   font: inherit;
 }
 
@@ -464,16 +595,23 @@ textarea:focus,
   background: rgba(99, 102, 241, 0.08);
 }
 
+.job-row.active {
+  border-color: var(--accent);
+  background: rgba(99, 102, 241, 0.14);
+}
+
 .job-row-info {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 4px;
+  flex: 1 1 auto;
   min-width: 0;
 }
 
 .job-row-name {
-  font-size: 0.85rem;
-  font-weight: 600;
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -499,6 +637,7 @@ textarea:focus,
 .mono {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 0.82rem;
+  overflow-wrap: anywhere;
 }
 
 .muted {

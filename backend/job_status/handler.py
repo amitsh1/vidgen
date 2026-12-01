@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import boto3
 from botocore.config import Config
@@ -10,6 +11,7 @@ logger = logging.getLogger()
 logger.setLevel(logging.INFO)
 
 AWS_REGION = os.environ.get("AWS_REGION", "us-east-1")
+INPUT_BUCKET = os.environ.get("INPUT_BUCKET_NAME", "")
 OUTPUT_BUCKET = os.environ["OUTPUT_BUCKET_NAME"]
 ALLOWED_ORIGIN = os.environ.get("ALLOWED_ORIGIN", "*")
 
@@ -33,6 +35,29 @@ def _response(status_code: int, body: dict) -> dict:
         },
         "body": json.dumps(body),
     }
+
+
+def _parse_s3_uri(uri: str):
+    if not uri or not uri.startswith("s3://"):
+        return None, None
+    without_scheme = uri[5:]
+    parts = without_scheme.split("/", 1)
+    if len(parts) != 2 or not parts[0] or not parts[1]:
+        return None, None
+    return parts[0], parts[1]
+
+
+def _read_prompt(bucket: str, key: str):
+    if not bucket or not key:
+        return None
+    try:
+        obj = s3_client.get_object(Bucket=bucket, Key=key)
+        return obj["Body"].read().decode("utf-8", errors="replace").strip()
+    except ClientError:
+        return None
+    except Exception:
+        logger.exception("Unexpected error reading prompt s3://%s/%s", bucket, key)
+        return None
 
 
 def _get_progress_percentage(job_name: str, status: str) -> int:
@@ -84,8 +109,9 @@ def _list_recent_jobs() -> dict:
             SortOrder="Descending",
             MaxResults=10,
         )
+        summaries = resp.get("ProcessingJobSummaries", [])
         jobs = []
-        for item in resp.get("ProcessingJobSummaries", []):
+        for item in summaries:
             name = item["ProcessingJobName"]
             jobs.append(
                 {
@@ -96,8 +122,17 @@ def _list_recent_jobs() -> dict:
                     if item.get("CreationTime")
                     else None,
                     "failure_reason": item.get("FailureReason", ""),
+                    "prompt": None,
                 }
             )
+
+        if INPUT_BUCKET and jobs:
+            def _fetch(job):
+                job["prompt"] = _read_prompt(INPUT_BUCKET, f"input/{job['video_uid']}.txt")
+
+            with ThreadPoolExecutor(max_workers=5) as pool:
+                list(pool.map(_fetch, jobs))
+
         return _response(200, {"jobs": jobs})
     except ClientError as exc:
         logger.exception("Failed listing processing jobs")
@@ -123,16 +158,56 @@ def _describe_job(job_name: str) -> dict:
         .get("InstanceType")
     )
 
+    inputs_by_name = {
+        inp.get("InputName"): inp.get("S3Input", {}).get("S3Uri", "")
+        for inp in resp.get("ProcessingInputs", [])
+    }
+
+    prompt_bucket, prompt_key = _parse_s3_uri(inputs_by_name.get("text_input", ""))
+    if not prompt_bucket and INPUT_BUCKET:
+        prompt_bucket, prompt_key = INPUT_BUCKET, f"input/{video_uid}.txt"
+    prompt_text = _read_prompt(prompt_bucket, prompt_key)
+
+    has_image = "image_input" in inputs_by_name or bool(
+        resp.get("Environment", {}).get("image_filename")
+    )
+    mode = "image-to-video" if has_image else "text-to-video"
+    input_image_url = None
+    if "image_input" in inputs_by_name:
+        img_bucket, img_key = _parse_s3_uri(inputs_by_name["image_input"])
+        if img_bucket and img_key and img_bucket == INPUT_BUCKET:
+            try:
+                input_image_url = s3_client.generate_presigned_url(
+                    "get_object",
+                    Params={"Bucket": img_bucket, "Key": img_key},
+                    ExpiresIn=3600,
+                )
+            except ClientError:
+                logger.warning("Failed generating presigned URL for input image %s", img_key)
+
+    creation_time = resp.get("CreationTime")
+    start_time = resp.get("ProcessingStartTime")
+    end_time = resp.get("ProcessingEndTime")
+    duration_seconds = None
+    ref_start = start_time or creation_time
+    if ref_start:
+        ref_end = end_time or datetime.now(timezone.utc)
+        duration_seconds = max(0, int((ref_end - ref_start).total_seconds()))
+
     body = {
         "job_name": job_name,
         "video_uid": video_uid,
         "status": status,
         "progress": progress,
         "instance_type": instance_type,
+        "mode": mode,
+        "prompt": prompt_text,
+        "input_image_url": input_image_url,
         "failure_reason": resp.get("FailureReason", ""),
-        "creation_time": resp["CreationTime"].isoformat()
-        if resp.get("CreationTime")
-        else None,
+        "creation_time": creation_time.isoformat() if creation_time else None,
+        "start_time": start_time.isoformat() if start_time else None,
+        "end_time": end_time.isoformat() if end_time else None,
+        "duration_seconds": duration_seconds,
         "video_url": None,
         "download_url": None,
     }
