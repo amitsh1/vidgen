@@ -1,21 +1,19 @@
 import ast
 import os
 from aws_cdk import (
+    aws_apigateway as apigateway,
+    aws_cloudfront as cloudfront,
+    aws_cloudfront_origins as origins,
     aws_ec2 as ec2,
-    aws_ecs as ecs,
-    aws_ecs_patterns as ecs_patterns,
-    aws_s3 as s3,
     aws_iam as iam,
-    aws_ecr_assets as ecr_assets,
-    aws_s3_deployment as s3_deployment,
-    aws_logs as logs,
     aws_kms as kms,
-    aws_secretsmanager as secretsmanager,
-    aws_elasticloadbalancingv2 as elbv2,
-    SecretValue,
+    aws_lambda as lambda_,
+    aws_logs as logs,
+    aws_s3 as s3,
+    aws_s3_deployment as s3_deployment,
     CfnOutput,
-    RemovalPolicy,
     Duration,
+    RemovalPolicy,
     Stack,
 )
 from constructs import Construct
@@ -34,36 +32,52 @@ class StreamlitEcsStack(Stack):
             [
                 NagPackSuppression(
                     id="AwsSolutions-IAM4",
-                    reason="AWS Lambda requires AWSLambdaBasicExecutionRole for CloudWatch Logs",
+                    reason="AWS Lambda and API Gateway CloudWatch Logs roles require AWS managed execution policies",
                 ),
                 NagPackSuppression(
                     id="AwsSolutions-L1",
-                    reason="Custom resource Lambda functions are managed by CDK",
+                    reason="CDK custom resource Lambda functions manage their own runtimes",
                 ),
                 NagPackSuppression(
                     id="AwsSolutions-IAM5",
-                    reason="S3 and KMS actions require wildcard permissions for proper functionality",
+                    reason="S3, KMS, SageMaker, and Bedrock cross-region actions require wildcard permissions",
                 ),
                 NagPackSuppression(
-                    id="AwsSolutions-SMG4",
-                    reason="Secret rotation not required for this use case",
+                    id="AwsSolutions-APIG3",
+                    reason="Access is restricted to specific client CIDRs via an API Gateway resource policy",
                 ),
                 NagPackSuppression(
-                    id="AwsSolutions-ECS2",
-                    reason="Environment variables are required for application configuration",
+                    id="AwsSolutions-APIG4",
+                    reason="API access control is enforced via IP allowlist resource policy",
                 ),
                 NagPackSuppression(
-                    id="AwsSolutions-EC23",
-                    reason="Application Load Balancer and Service need to be publicly accessible",
+                    id="AwsSolutions-COG4",
+                    reason="API access control is enforced via IP allowlist resource policy rather than Cognito",
+                ),
+                NagPackSuppression(
+                    id="AwsSolutions-CFR1",
+                    reason="Geo restriction is not required for the static frontend; API access is IP-restricted",
+                ),
+                NagPackSuppression(
+                    id="AwsSolutions-CFR2",
+                    reason="WAF is not required for static S3 frontend assets; API access is IP-restricted",
+                ),
+                NagPackSuppression(
+                    id="AwsSolutions-CFR3",
+                    reason="S3 server access logging is enabled on the frontend origin bucket",
+                ),
+                NagPackSuppression(
+                    id="AwsSolutions-CFR4",
+                    reason="Using default CloudFront domain certificate without a custom ACM domain",
                 ),
             ],
         )
 
-        docker_context_path = os.path.abspath(
+        project_root = os.path.abspath(
             os.path.join(os.path.dirname(__file__), "..")
         )
-
-        print(f"Docker context path: {docker_context_path}")
+        backend_dir = os.path.join(project_root, "backend")
+        frontend_dir = os.path.join(project_root, "frontend")
 
         shared_key = kms.Key(
             self,
@@ -108,20 +122,12 @@ class StreamlitEcsStack(Stack):
             self,
             "ServiceSecurityGroup",
             vpc=vpc,
-            description="Security group for Streamlit service",
+            description="Security group for SageMaker processing jobs",
             allow_all_outbound=False,
-        )
-
-        security_group.add_ingress_rule(
-            ec2.Peer.any_ipv4(), ec2.Port.tcp(8501), "Allow Streamlit inbound traffic"
         )
 
         security_group.add_egress_rule(
             ec2.Peer.any_ipv4(), ec2.Port.tcp(443), "Allow HTTPS outbound traffic"
-        )
-
-        cluster = ecs.Cluster(
-            self, "StreamlitCluster", vpc=vpc, container_insights=True
         )
 
         shared_key.add_to_resource_policy(
@@ -129,15 +135,6 @@ class StreamlitEcsStack(Stack):
                 sid="Allow S3 to use the key",
                 actions=["kms:Decrypt", "kms:GenerateDataKey"],
                 principals=[iam.ServicePrincipal("s3.amazonaws.com")],
-                resources=["*"],
-            )
-        )
-
-        shared_key.add_to_resource_policy(
-            iam.PolicyStatement(
-                sid="Allow Secrets Manager to use the key",
-                actions=["kms:Decrypt", "kms:Encrypt", "kms:GenerateDataKey"],
-                principals=[iam.ServicePrincipal("secretsmanager.amazonaws.com")],
                 resources=["*"],
             )
         )
@@ -305,125 +302,183 @@ class StreamlitEcsStack(Stack):
         input_bucket.grant_read(sagemaker_role)
         output_bucket.grant_write(sagemaker_role)
 
-        task_role = iam.Role(
-            self,
-            "FargateTaskRole",
-            assumed_by=iam.ServicePrincipal("ecs-tasks.amazonaws.com"),
-        )
-
-        input_bucket.grant_read_write(task_role)
-        output_bucket.grant_read_write(task_role)
-
-        task_role.add_to_policy(
-            iam.PolicyStatement(
-                actions=[
-                    "bedrock:InvokeModel",
-                    "bedrock:InvokeModelWithResponseStream",
-                ],
-                resources=["*"],
-            )
-        )
-        task_role.add_to_policy(
-            iam.PolicyStatement(
-                actions=[
-                    "sagemaker:CreateProcessingJob",
-                    "sagemaker:DescribeProcessingJob",
-                ],
-                resources=["arn:aws:sagemaker:*:*:processing-job/*"],
-            )
-        )
-        task_role.add_to_policy(
-            iam.PolicyStatement(
-                actions=[
-                    "logs:GetLogEvents",
-                    "logs:DescribeLogStreams",
-                    "logs:DescribeLogGroups",
-                ],
-                resources=[
-                    "arn:aws:logs:*:*:log-group:/aws/sagemaker/ProcessingJobs:*",
-                    "arn:aws:logs:*:*:log-group:/aws/sagemaker/ProcessingJobs:*:log-stream:*",
-                    "arn:aws:logs:*:*:log-group::log-stream",
-                    "*",
-                ],
-            )
-        )
-        task_role.add_to_policy(
-            iam.PolicyStatement(actions=["cloudwatch:GetMetricData"], resources=["*"])
-        )
-
-        task_role.add_to_policy(
-            iam.PolicyStatement(
-                actions=["iam:PassRole"], resources=[sagemaker_role.role_arn]
-            )
-        )
-
-        shared_key.grant_encrypt_decrypt(task_role)
         shared_key.grant_encrypt_decrypt(sagemaker_role)
-
-        docker_image = ecr_assets.DockerImageAsset(
-            self,
-            "DockerImage",
-            directory=docker_context_path,
-            file="Dockerfile",
-            asset_name="streamlit-app",
-            platform=ecr_assets.Platform.LINUX_AMD64,
-            build_args={"DOCKER_BUILDKIT": "1"},
-        )
-
-        env_secret = secretsmanager.Secret(
-            self,
-            "AppSecrets",
-            secret_object_value={
-                "SAGEMAKER_ROLE_ARN": SecretValue.unsafe_plain_text(
-                    sagemaker_role.role_arn
-                ),
-            },
-            encryption_key=shared_key,
-        )
 
         private_subnets = vpc.select_subnets(
             subnet_type=ec2.SubnetType.PRIVATE_WITH_EGRESS
         ).subnet_ids
         subnet_ids_string = ",".join(private_subnets)
 
-        service = ecs_patterns.ApplicationLoadBalancedFargateService(
+        # Static frontend hosting: private S3 bucket + CloudFront with OAC
+        frontend_bucket = s3.Bucket(
             self,
-            "Service",
-            cluster=cluster,
-            cpu=512,
-            memory_limit_mib=1024,
-            task_image_options=ecs_patterns.ApplicationLoadBalancedTaskImageOptions(
-                image=ecs.ContainerImage.from_docker_image_asset(docker_image),
-                container_port=8501,
-                task_role=task_role,
-                environment={
-                    "INPUT_BUCKET_NAME": input_bucket.bucket_name,
-                    "OUTPUT_BUCKET_NAME": output_bucket.bucket_name,
-                    "PROCESSING_JOB_VPC_SUBNETS": subnet_ids_string,
-                    "PROCESSING_JOB_SECURITY_GROUP_ID": security_group.security_group_id,
-                },
-                secrets={
-                    "SAGEMAKER_ROLE_ARN": ecs.Secret.from_secrets_manager(
-                        env_secret, "SAGEMAKER_ROLE_ARN"
-                    ),
-                },
-                enable_logging=True,
+            "FrontendBucket",
+            bucket_name=f"{self.account}-{self.region}-{construct_id}-frontend".lower(),
+            encryption=s3.BucketEncryption.S3_MANAGED,
+            enforce_ssl=True,
+            block_public_access=s3.BlockPublicAccess.BLOCK_ALL,
+            server_access_logs_bucket=logs_bucket,
+            server_access_logs_prefix="frontend-bucket-logs/",
+            removal_policy=RemovalPolicy.DESTROY,
+            auto_delete_objects=True,
+        )
+
+        frontend_distribution = cloudfront.Distribution(
+            self,
+            "FrontendDistribution",
+            default_behavior=cloudfront.BehaviorOptions(
+                origin=origins.S3BucketOrigin.with_origin_access_control(
+                    frontend_bucket
+                ),
+                viewer_protocol_policy=cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+                cache_policy=cloudfront.CachePolicy.CACHING_OPTIMIZED,
             ),
-            public_load_balancer=True,
-            platform_version=ecs.FargatePlatformVersion.LATEST,
-            circuit_breaker={"rollback": True},
+            default_root_object="index.html",
+            minimum_protocol_version=cloudfront.SecurityPolicyProtocol.TLS_V1_2_2021,
         )
 
-        service.load_balancer.add_security_group(security_group)
-        service.load_balancer.log_access_logs(logs_bucket)
+        frontend_origin = f"https://{frontend_distribution.distribution_domain_name}"
 
-        listener = service.listener
-        default_action = elbv2.ListenerAction.fixed_response(
-            status_code=403, content_type="text/plain", message_body="Access denied"
+        # Least-privilege Lambda functions for each API endpoint
+        enhance_prompt_role = iam.Role(
+            self,
+            "EnhancePromptLambdaRole",
+            assumed_by=iam.ServicePrincipal("lambda.amazonaws.com"),
+            managed_policies=[
+                iam.ManagedPolicy.from_aws_managed_policy_name(
+                    "service-role/AWSLambdaBasicExecutionRole"
+                )
+            ],
         )
-        listener.add_action("default-action", action=default_action)
+        enhance_prompt_role.add_to_policy(
+            iam.PolicyStatement(
+                actions=[
+                    "bedrock:InvokeModel",
+                    "bedrock:InvokeModelWithResponseStream",
+                    "aws-marketplace:ViewSubscriptions",
+                    "aws-marketplace:Subscribe",
+                ],
+                resources=["*"],
+            )
+        )
 
-        ip_allow_ranges = ast.literal_eval(self.node.try_get_context("allowed_ips"))
+        enhance_prompt_fn = lambda_.Function(
+            self,
+            "EnhancePromptFunction",
+            runtime=lambda_.Runtime.PYTHON_3_12,
+            handler="handler.handler",
+            code=lambda_.Code.from_asset(os.path.join(backend_dir, "enhance_prompt")),
+            role=enhance_prompt_role,
+            memory_size=256,
+            timeout=Duration.seconds(30),
+            environment={
+                "BEDROCK_REGION": "us-east-1",
+                "BEDROCK_MODEL_ID": "us.anthropic.claude-sonnet-4-6",
+                "ALLOWED_ORIGIN": frontend_origin,
+            },
+        )
+
+        generate_video_role = iam.Role(
+            self,
+            "GenerateVideoLambdaRole",
+            assumed_by=iam.ServicePrincipal("lambda.amazonaws.com"),
+            managed_policies=[
+                iam.ManagedPolicy.from_aws_managed_policy_name(
+                    "service-role/AWSLambdaBasicExecutionRole"
+                )
+            ],
+        )
+        input_bucket.grant_write(generate_video_role)
+        shared_key.grant_encrypt_decrypt(generate_video_role)
+        generate_video_role.add_to_policy(
+            iam.PolicyStatement(
+                actions=["sagemaker:CreateProcessingJob"],
+                resources=["arn:aws:sagemaker:*:*:processing-job/*"],
+            )
+        )
+        generate_video_role.add_to_policy(
+            iam.PolicyStatement(
+                actions=["iam:PassRole"],
+                resources=[sagemaker_role.role_arn],
+            )
+        )
+
+        generate_video_fn = lambda_.Function(
+            self,
+            "GenerateVideoFunction",
+            runtime=lambda_.Runtime.PYTHON_3_12,
+            handler="handler.handler",
+            code=lambda_.Code.from_asset(os.path.join(backend_dir, "generate_video")),
+            role=generate_video_role,
+            memory_size=512,
+            timeout=Duration.seconds(30),
+            environment={
+                "INPUT_BUCKET_NAME": input_bucket.bucket_name,
+                "OUTPUT_BUCKET_NAME": output_bucket.bucket_name,
+                "PROCESSING_JOB_VPC_SUBNETS": subnet_ids_string,
+                "PROCESSING_JOB_SECURITY_GROUP_ID": security_group.security_group_id,
+                "SAGEMAKER_ROLE_ARN": sagemaker_role.role_arn,
+                "ALLOWED_ORIGIN": frontend_origin,
+            },
+        )
+
+        job_status_role = iam.Role(
+            self,
+            "JobStatusLambdaRole",
+            assumed_by=iam.ServicePrincipal("lambda.amazonaws.com"),
+            managed_policies=[
+                iam.ManagedPolicy.from_aws_managed_policy_name(
+                    "service-role/AWSLambdaBasicExecutionRole"
+                )
+            ],
+        )
+        output_bucket.grant_read(job_status_role)
+        shared_key.grant_decrypt(job_status_role)
+        job_status_role.add_to_policy(
+            iam.PolicyStatement(
+                actions=["sagemaker:DescribeProcessingJob"],
+                resources=["arn:aws:sagemaker:*:*:processing-job/*"],
+            )
+        )
+        job_status_role.add_to_policy(
+            iam.PolicyStatement(
+                actions=["sagemaker:ListProcessingJobs"],
+                resources=["*"],
+            )
+        )
+        job_status_role.add_to_policy(
+            iam.PolicyStatement(
+                actions=["cloudwatch:GetMetricData"],
+                resources=["*"],
+            )
+        )
+
+        job_status_fn = lambda_.Function(
+            self,
+            "JobStatusFunction",
+            runtime=lambda_.Runtime.PYTHON_3_12,
+            handler="handler.handler",
+            code=lambda_.Code.from_asset(os.path.join(backend_dir, "job_status")),
+            role=job_status_role,
+            memory_size=256,
+            timeout=Duration.seconds(15),
+            environment={
+                "OUTPUT_BUCKET_NAME": output_bucket.bucket_name,
+                "ALLOWED_ORIGIN": frontend_origin,
+            },
+        )
+
+        allowed_ips_ctx = self.node.try_get_context("allowed_ips")
+        if not allowed_ips_ctx:
+            raise ValueError(
+                "No IP address provided. Please specify 'allowed_ips' in the context."
+            )
+
+        ip_allow_ranges = (
+            ast.literal_eval(allowed_ips_ctx)
+            if isinstance(allowed_ips_ctx, str)
+            else allowed_ips_ctx
+        )
 
         if not ip_allow_ranges:
             raise ValueError(
@@ -438,18 +493,168 @@ class StreamlitEcsStack(Stack):
                 "Wildcard IP (0.0.0.0/0) is not allowed. Please specify a specific IP address."
             )
 
-        # Add the allow rule for specified IP addresses
-        listener.add_action(
-            "AllowFromSpecificIPs",
-            action=elbv2.ListenerAction.forward([service.target_group]),
-            conditions=[elbv2.ListenerCondition.source_ips(ip_allow_ranges)],
-            priority=1,
+        api_access_log_group = logs.LogGroup(
+            self,
+            "ApiGatewayAccessLogs",
+            retention=logs.RetentionDays.ONE_MONTH,
+            removal_policy=RemovalPolicy.DESTROY,
+            encryption_key=shared_key,
         )
 
-        CfnOutput(
-            self,
-            "StreamlitURL",
-            value=f"http://{service.load_balancer.load_balancer_dns_name}",
+        api_resource_policy = iam.PolicyDocument(
+            statements=[
+                iam.PolicyStatement(
+                    effect=iam.Effect.ALLOW,
+                    principals=[iam.AnyPrincipal()],
+                    actions=["execute-api:Invoke"],
+                    resources=["execute-api:/*"],
+                    conditions={
+                        "IpAddress": {
+                            "aws:SourceIp": ip_allow_ranges,
+                        }
+                    },
+                )
+            ]
         )
+
+        api = apigateway.RestApi(
+            self,
+            "VideoGenApi",
+            rest_api_name="VideoGenerationApi",
+            cloud_watch_role=True,
+            policy=api_resource_policy,
+            default_cors_preflight_options=apigateway.CorsOptions(
+                allow_origins=[frontend_origin],
+                allow_methods=["GET", "POST", "OPTIONS"],
+                allow_headers=["Content-Type"],
+            ),
+            deploy_options=apigateway.StageOptions(
+                stage_name="prod",
+                access_log_destination=apigateway.LogGroupLogDestination(
+                    api_access_log_group
+                ),
+                access_log_format=apigateway.AccessLogFormat.clf(),
+                logging_level=apigateway.MethodLoggingLevel.INFO,
+                data_trace_enabled=False,
+            ),
+        )
+
+        api_account = api.node.try_find_child("Account")
+        if api_account:
+            api.deployment_stage.node.add_dependency(api_account)
+
+        # Return CORS headers on API Gateway 4xx/5xx responses (e.g. 403 IP deny)
+        api.add_gateway_response(
+            "Default4xxCors",
+            type=apigateway.ResponseType.DEFAULT_4_XX,
+            response_headers={
+                "Access-Control-Allow-Origin": f"'{frontend_origin}'",
+                "Access-Control-Allow-Headers": "'Content-Type'",
+            },
+        )
+        api.add_gateway_response(
+            "Default5xxCors",
+            type=apigateway.ResponseType.DEFAULT_5_XX,
+            response_headers={
+                "Access-Control-Allow-Origin": f"'{frontend_origin}'",
+                "Access-Control-Allow-Headers": "'Content-Type'",
+            },
+        )
+
+        request_validator = apigateway.RequestValidator(
+            self,
+            "ApiRequestValidator",
+            rest_api=api,
+            validate_request_body=True,
+            validate_request_parameters=True,
+        )
+
+        prompt_model = api.add_model(
+            "EnhancePromptRequestModel",
+            content_type="application/json",
+            schema=apigateway.JsonSchema(
+                schema=apigateway.JsonSchemaVersion.DRAFT4,
+                type=apigateway.JsonSchemaType.OBJECT,
+                required=["prompt"],
+                properties={
+                    "prompt": apigateway.JsonSchema(
+                        type=apigateway.JsonSchemaType.STRING,
+                        min_length=1,
+                    )
+                },
+            ),
+        )
+
+        generate_model = api.add_model(
+            "GenerateVideoRequestModel",
+            content_type="application/json",
+            schema=apigateway.JsonSchema(
+                schema=apigateway.JsonSchemaVersion.DRAFT4,
+                type=apigateway.JsonSchemaType.OBJECT,
+                required=["prompt"],
+                properties={
+                    "prompt": apigateway.JsonSchema(
+                        type=apigateway.JsonSchemaType.STRING,
+                        min_length=1,
+                    ),
+                    "image_base64": apigateway.JsonSchema(
+                        type=apigateway.JsonSchemaType.STRING,
+                    ),
+                    "image_filename": apigateway.JsonSchema(
+                        type=apigateway.JsonSchemaType.STRING,
+                    ),
+                },
+            ),
+        )
+
+        # Separate REST API endpoints
+        enhance_resource = api.root.add_resource("enhance-prompt")
+        enhance_resource.add_method(
+            "POST",
+            apigateway.LambdaIntegration(enhance_prompt_fn),
+            request_validator=request_validator,
+            request_models={"application/json": prompt_model},
+        )
+
+        generate_resource = api.root.add_resource("generate")
+        generate_resource.add_method(
+            "POST",
+            apigateway.LambdaIntegration(generate_video_fn),
+            request_validator=request_validator,
+            request_models={"application/json": generate_model},
+        )
+
+        jobs_resource = api.root.add_resource("jobs")
+        jobs_resource.add_method(
+            "GET",
+            apigateway.LambdaIntegration(job_status_fn),
+            request_validator=request_validator,
+        )
+
+        job_item_resource = jobs_resource.add_resource("{job_name}")
+        job_item_resource.add_method(
+            "GET",
+            apigateway.LambdaIntegration(job_status_fn),
+            request_validator=request_validator,
+            request_parameters={"method.request.path.job_name": True},
+        )
+
+        # Deploy static frontend + generated config.json with API URL to S3
+        s3_deployment.BucketDeployment(
+            self,
+            "DeployFrontend",
+            sources=[
+                s3_deployment.Source.asset(frontend_dir),
+                s3_deployment.Source.json_data(
+                    "config.json", {"apiUrl": api.url.rstrip("/")}
+                ),
+            ],
+            destination_bucket=frontend_bucket,
+            distribution=frontend_distribution,
+            distribution_paths=["/*"],
+        )
+
+        CfnOutput(self, "FrontendURL", value=frontend_origin)
+        CfnOutput(self, "ApiURL", value=api.url)
         CfnOutput(self, "InputBucketName", value=input_bucket.bucket_name)
         CfnOutput(self, "OutputBucketName", value=output_bucket.bucket_name)

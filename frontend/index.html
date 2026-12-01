@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Video Generator — SageMaker &amp; Bedrock</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-icon" aria-hidden="true">▶</span>
+        <div>
+          <h1>AI Video Generator</h1>
+          <p class="subtitle">Amazon Bedrock Prompt Studio &amp; SageMaker CogVideoX</p>
+        </div>
+      </div>
+      <div class="api-pill" id="apiStatus" title="API endpoint status">
+        <span class="dot"></span>
+        <span id="apiStatusText">Connecting…</span>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <section class="panel controls-panel">
+        <div class="card">
+          <div class="card-header">
+            <span class="step-badge">1</span>
+            <h2>Prompt Idea</h2>
+          </div>
+          <label class="field-label" for="userPrompt">Describe the video you want to create</label>
+          <textarea
+            id="userPrompt"
+            rows="4"
+            placeholder="e.g. A golden retriever running across a misty beach at sunrise, cinematic slow motion..."
+          ></textarea>
+          <div class="actions-row">
+            <button id="enhanceBtn" class="btn btn-secondary" type="button">
+              <span class="btn-label">Enhance with Claude</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <span class="step-badge">2</span>
+            <h2>Final Prompt</h2>
+          </div>
+          <label class="field-label" for="finalPrompt">Edit or write the prompt sent to CogVideoX</label>
+          <textarea
+            id="finalPrompt"
+            rows="5"
+            placeholder="Your enhanced prompt will appear here, or write your final prompt directly..."
+          ></textarea>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <span class="step-badge">3</span>
+            <h2>Reference Image <span class="optional-tag">Optional · Image-to-Video</span></h2>
+          </div>
+          <div id="dropZone" class="drop-zone" tabindex="0" role="button" aria-label="Upload reference image">
+            <input id="imageInput" type="file" accept="image/png,image/jpeg" hidden />
+            <div id="dropPlaceholder" class="drop-placeholder">
+              <p><strong>Drop an image here</strong> or click to browse</p>
+              <span>PNG or JPG · Max 6 MB</span>
+            </div>
+            <div id="imagePreviewWrap" class="preview-wrap hidden">
+              <img id="imagePreview" alt="Uploaded reference image preview" />
+              <div class="preview-meta">
+                <span id="imageName"></span>
+                <button id="clearImageBtn" class="btn btn-ghost btn-sm" type="button">Remove</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <button id="generateBtn" class="btn btn-primary btn-lg" type="button">
+          <span class="btn-label">Generate Video</span>
+        </button>
+
+        <div id="errorBanner" class="alert alert-error hidden" role="alert"></div>
+      </section>
+
+      <section class="panel stage-panel">
+        <div class="card stage-card">
+          <div class="stage-header">
+            <h2>Output Stage</h2>
+            <span id="jobStatusBadge" class="status-badge hidden"></span>
+          </div>
+
+          <div id="emptyStage" class="empty-stage">
+            <div class="empty-icon" aria-hidden="true">🎬</div>
+            <h3>Ready to generate</h3>
+            <p>Enter a prompt on the left and start a SageMaker CogVideoX processing job. Jobs typically take 15–45 minutes depending on queue and model download time.</p>
+          </div>
+
+          <div id="progressSection" class="progress-section hidden">
+            <div class="job-meta-row">
+              <span class="meta-label">Job</span>
+              <code id="activeJobName" class="mono"></code>
+            </div>
+            <div class="progress-bar-track">
+              <div id="progressBarFill" class="progress-bar-fill" style="width: 0%"></div>
+            </div>
+            <div class="progress-footer">
+              <span id="progressMessage">Processing job is running…</span>
+              <span id="progressPct" class="mono">0%</span>
+            </div>
+          </div>
+
+          <div id="videoSection" class="video-section hidden">
+            <video id="videoPlayer" controls playsinline></video>
+            <div class="video-actions">
+              <a id="downloadLink" class="btn btn-primary" download>Download MP4</a>
+              <span id="completedJobName" class="mono muted"></span>
+            </div>
+          </div>
+        </div>
+
+        <div class="card jobs-card">
+          <div class="stage-header">
+            <h2>Recent Jobs</h2>
+            <button id="refreshJobsBtn" class="btn btn-ghost btn-sm" type="button">Refresh</button>
+          </div>
+          <div id="jobsList" class="jobs-list">
+            <p class="muted">Loading recent jobs…</p>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="app.js" defer></script>
+</body>
+</html>
