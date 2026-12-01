@@ -14,8 +14,6 @@ AWS_REGION = os.environ.get("AWS_REGION", "us-east-1")
 INPUT_BUCKET = os.environ["INPUT_BUCKET_NAME"]
 OUTPUT_BUCKET = os.environ["OUTPUT_BUCKET_NAME"]
 SAGEMAKER_ROLE_ARN = os.environ["SAGEMAKER_ROLE_ARN"]
-VPC_SUBNETS = [s.strip() for s in os.environ["PROCESSING_JOB_VPC_SUBNETS"].split(",") if s.strip()]
-SECURITY_GROUP_ID = os.environ["PROCESSING_JOB_SECURITY_GROUP_ID"]
 ALLOWED_ORIGIN = os.environ.get("ALLOWED_ORIGIN", "*")
 
 PYTORCH_IMAGE_URI = (
@@ -189,10 +187,6 @@ def handler(event, context):
             NetworkConfig={
                 "EnableInterContainerTrafficEncryption": True,
                 "EnableNetworkIsolation": False,
-                "VpcConfig": {
-                    "SecurityGroupIds": [SECURITY_GROUP_ID],
-                    "Subnets": VPC_SUBNETS,
-                },
             },
         )
 

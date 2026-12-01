@@ -4,7 +4,6 @@ from aws_cdk import (
     aws_apigateway as apigateway,
     aws_cloudfront as cloudfront,
     aws_cloudfront_origins as origins,
-    aws_ec2 as ec2,
     aws_iam as iam,
     aws_kms as kms,
     aws_lambda as lambda_,
@@ -86,48 +85,6 @@ class StreamlitEcsStack(Stack):
             removal_policy=RemovalPolicy.DESTROY,
             alias="alias/shared-encryption-key",
             description="Shared KMS key for all encrypted resources",
-        )
-
-        vpc = ec2.Vpc(
-            self,
-            "StreamlitVpc",
-            max_azs=2,
-            nat_gateways=1,
-            subnet_configuration=[
-                ec2.SubnetConfiguration(
-                    name="Private",
-                    subnet_type=ec2.SubnetType.PRIVATE_WITH_EGRESS,
-                    cidr_mask=24,
-                ),
-                ec2.SubnetConfiguration(
-                    name="Public", subnet_type=ec2.SubnetType.PUBLIC, cidr_mask=24
-                ),
-            ],
-        )
-
-        flow_log_group = logs.LogGroup(
-            self,
-            "VPCFlowLogs",
-            retention=logs.RetentionDays.ONE_MONTH,
-            removal_policy=RemovalPolicy.DESTROY,
-            encryption_key=shared_key,
-        )
-
-        vpc.add_flow_log(
-            "FlowLog",
-            destination=ec2.FlowLogDestination.to_cloud_watch_logs(flow_log_group),
-        )
-
-        security_group = ec2.SecurityGroup(
-            self,
-            "ServiceSecurityGroup",
-            vpc=vpc,
-            description="Security group for SageMaker processing jobs",
-            allow_all_outbound=False,
-        )
-
-        security_group.add_egress_rule(
-            ec2.Peer.any_ipv4(), ec2.Port.tcp(443), "Allow HTTPS outbound traffic"
         )
 
         shared_key.add_to_resource_policy(
@@ -246,35 +203,6 @@ class StreamlitEcsStack(Stack):
         sagemaker_role.add_to_policy(
             iam.PolicyStatement(
                 actions=[
-                    "ec2:CreateNetworkInterface",
-                    "ec2:CreateNetworkInterfacePermission",
-                    "ec2:DeleteNetworkInterface",
-                    "ec2:DeleteNetworkInterfacePermission",
-                    "ec2:DescribeNetworkInterfaces",
-                    "ec2:DescribeVpcs",
-                    "ec2:DescribeDhcpOptions",
-                    "ec2:DescribeSubnets",
-                    "ec2:DescribeSecurityGroups",
-                ],
-                resources=["*"],
-            )
-        )
-
-        sagemaker_role.add_to_policy(
-            iam.PolicyStatement(
-                actions=[
-                    "sagemaker:CreateProcessingJob",
-                    "sagemaker:DescribeProcessingJob",
-                ],
-                resources=[
-                    f"arn:aws:sagemaker:{Stack.of(self).region}:{Stack.of(self).account}:processing-job/*"
-                ],
-            )
-        )
-
-        sagemaker_role.add_to_policy(
-            iam.PolicyStatement(
-                actions=[
                     "logs:CreateLogStream",
                     "logs:PutLogEvents",
                     "logs:CreateLogGroup",
@@ -303,26 +231,6 @@ class StreamlitEcsStack(Stack):
         output_bucket.grant_write(sagemaker_role)
 
         shared_key.grant_encrypt_decrypt(sagemaker_role)
-
-        private_subnets = list(
-            vpc.select_subnets(
-                subnet_type=ec2.SubnetType.PRIVATE_WITH_EGRESS
-            ).subnet_ids
-        )
-        if len(self.availability_zones) >= 3:
-            nat_gateway = vpc.public_subnets[0].node.try_find_child("NATGateway")
-            if nat_gateway is not None:
-                private_subnet_3 = ec2.PrivateSubnet(
-                    self,
-                    "PrivateSubnet3",
-                    vpc_id=vpc.vpc_id,
-                    availability_zone=self.availability_zones[2],
-                    cidr_block="10.0.4.0/24",
-                    map_public_ip_on_launch=False,
-                )
-                private_subnet_3.add_default_nat_route(nat_gateway.ref)
-                private_subnets.append(private_subnet_3.subnet_id)
-        subnet_ids_string = ",".join(private_subnets)
 
         # Static frontend hosting: private S3 bucket + CloudFront with OAC
         frontend_bucket = s3.Bucket(
@@ -430,8 +338,6 @@ class StreamlitEcsStack(Stack):
             environment={
                 "INPUT_BUCKET_NAME": input_bucket.bucket_name,
                 "OUTPUT_BUCKET_NAME": output_bucket.bucket_name,
-                "PROCESSING_JOB_VPC_SUBNETS": subnet_ids_string,
-                "PROCESSING_JOB_SECURITY_GROUP_ID": security_group.security_group_id,
                 "SAGEMAKER_ROLE_ARN": sagemaker_role.role_arn,
                 "ALLOWED_ORIGIN": frontend_origin,
             },
