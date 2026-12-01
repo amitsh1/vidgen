@@ -304,9 +304,24 @@ class StreamlitEcsStack(Stack):
 
         shared_key.grant_encrypt_decrypt(sagemaker_role)
 
-        private_subnets = vpc.select_subnets(
-            subnet_type=ec2.SubnetType.PRIVATE_WITH_EGRESS
-        ).subnet_ids
+        private_subnets = list(
+            vpc.select_subnets(
+                subnet_type=ec2.SubnetType.PRIVATE_WITH_EGRESS
+            ).subnet_ids
+        )
+        if len(self.availability_zones) >= 3:
+            nat_gateway = vpc.public_subnets[0].node.try_find_child("NATGateway")
+            if nat_gateway is not None:
+                private_subnet_3 = ec2.PrivateSubnet(
+                    self,
+                    "PrivateSubnet3",
+                    vpc_id=vpc.vpc_id,
+                    availability_zone=self.availability_zones[2],
+                    cidr_block="10.0.4.0/24",
+                    map_public_ip_on_launch=False,
+                )
+                private_subnet_3.add_default_nat_route(nat_gateway.ref)
+                private_subnets.append(private_subnet_3.subnet_id)
         subnet_ids_string = ",".join(private_subnets)
 
         # Static frontend hosting: private S3 bucket + CloudFront with OAC
