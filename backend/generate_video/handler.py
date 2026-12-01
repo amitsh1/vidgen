@@ -23,6 +23,14 @@ PYTORCH_IMAGE_URI = (
     "pytorch-inference:2.5.1-gpu-py311-cu124-ubuntu22.04-sagemaker"
 )
 ALLOWED_IMAGE_EXTS = {"png", "jpg", "jpeg"}
+DEFAULT_INSTANCE_TYPE = "ml.g6e.xlarge"
+ALLOWED_INSTANCE_TYPES = {
+    "ml.g6e.xlarge",
+    "ml.g5.4xlarge",
+    "ml.g5.2xlarge",
+    "ml.g6e.2xlarge",
+    "ml.g6.4xlarge",
+}
 
 s3_client = boto3.client("s3", region_name=AWS_REGION)
 sagemaker_client = boto3.client("sagemaker", region_name=AWS_REGION)
@@ -51,6 +59,15 @@ def handler(event, context):
     prompt = (payload.get("prompt") or "").strip()
     if not prompt:
         return _response(400, {"error": "Field 'prompt' is required."})
+
+    instance_type = (payload.get("instance_type") or DEFAULT_INSTANCE_TYPE).strip()
+    if instance_type not in ALLOWED_INSTANCE_TYPES:
+        return _response(
+            400,
+            {
+                "error": f"Unsupported instance_type '{instance_type}'. Allowed: {', '.join(sorted(ALLOWED_INSTANCE_TYPES))}."
+            },
+        )
 
     image_b64 = payload.get("image_base64")
     image_name = payload.get("image_filename") or "image.jpg"
@@ -141,7 +158,7 @@ def handler(event, context):
             ProcessingResources={
                 "ClusterConfig": {
                     "InstanceCount": 1,
-                    "InstanceType": "ml.g5.4xlarge",
+                    "InstanceType": instance_type,
                     "VolumeSizeInGB": 200,
                 }
             },
@@ -186,6 +203,7 @@ def handler(event, context):
                 "video_uid": video_uid,
                 "status": "InProgress",
                 "mode": mode,
+                "instance_type": instance_type,
             },
         )
     except ClientError as exc:

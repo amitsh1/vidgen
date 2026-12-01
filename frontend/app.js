@@ -10,6 +10,7 @@ const els = {
   apiStatusText: document.getElementById("apiStatusText"),
   userPrompt: document.getElementById("userPrompt"),
   finalPrompt: document.getElementById("finalPrompt"),
+  instanceType: document.getElementById("instanceType"),
   enhanceBtn: document.getElementById("enhanceBtn"),
   generateBtn: document.getElementById("generateBtn"),
   dropZone: document.getElementById("dropZone"),
@@ -175,7 +176,10 @@ async function generateVideo() {
   els.generateBtn.disabled = true;
   els.generateBtn.textContent = "Starting SageMaker Job…";
 
-  const payload = { prompt };
+  const payload = {
+    prompt,
+    instance_type: els.instanceType.value,
+  };
   if (selectedImage) {
     payload.image_base64 = selectedImage.base64;
     payload.image_filename = selectedImage.filename;
@@ -206,7 +210,9 @@ function stopPolling() {
 function renderJobState(data) {
   els.emptyStage.classList.add("hidden");
   els.progressSection.classList.remove("hidden");
-  els.activeJobName.textContent = data.job_name;
+  els.activeJobName.textContent = data.instance_type
+    ? `${data.job_name} (${data.instance_type})`
+    : data.job_name;
   setStatusBadge(data.status);
 
   const pct = typeof data.progress === "number" ? data.progress : 0;

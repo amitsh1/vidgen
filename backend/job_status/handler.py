@@ -117,12 +117,18 @@ def _describe_job(job_name: str) -> dict:
     status = resp["ProcessingJobStatus"]
     video_uid = job_name.removeprefix("video-gen-")
     progress = _get_progress_percentage(job_name, status)
+    instance_type = (
+        resp.get("ProcessingResources", {})
+        .get("ClusterConfig", {})
+        .get("InstanceType")
+    )
 
     body = {
         "job_name": job_name,
         "video_uid": video_uid,
         "status": status,
         "progress": progress,
+        "instance_type": instance_type,
         "failure_reason": resp.get("FailureReason", ""),
         "creation_time": resp["CreationTime"].isoformat()
         if resp.get("CreationTime")

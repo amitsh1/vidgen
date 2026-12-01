@@ -76,6 +76,21 @@
           </div>
         </div>
 
+        <div class="card">
+          <div class="card-header">
+            <span class="step-badge">4</span>
+            <h2>Compute Instance</h2>
+          </div>
+          <label class="field-label" for="instanceType">SageMaker Processing Job GPU instance</label>
+          <select id="instanceType" class="select-input">
+            <option value="ml.g6e.xlarge" selected>ml.g6e.xlarge — 1× L40S (48 GB VRAM · 4 vCPU · 32 GB RAM)</option>
+            <option value="ml.g5.4xlarge">ml.g5.4xlarge — 1× A10G (24 GB VRAM · 16 vCPU · 64 GB RAM)</option>
+            <option value="ml.g5.2xlarge">ml.g5.2xlarge — 1× A10G (24 GB VRAM · 8 vCPU · 32 GB RAM)</option>
+            <option value="ml.g6e.2xlarge">ml.g6e.2xlarge — 1× L40S (48 GB VRAM · 8 vCPU · 64 GB RAM)</option>
+            <option value="ml.g6.4xlarge">ml.g6.4xlarge — 1× L4 (24 GB VRAM · 16 vCPU · 64 GB RAM)</option>
+          </select>
+        </div>
+
         <button id="generateBtn" class="btn btn-primary btn-lg" type="button">
           <span class="btn-label">Generate Video</span>
         </button>

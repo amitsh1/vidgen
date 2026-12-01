@@ -612,6 +612,16 @@ class StreamlitEcsStack(Stack):
                         type=apigateway.JsonSchemaType.STRING,
                         min_length=1,
                     ),
+                    "instance_type": apigateway.JsonSchema(
+                        type=apigateway.JsonSchemaType.STRING,
+                        enum=[
+                            "ml.g6e.xlarge",
+                            "ml.g5.4xlarge",
+                            "ml.g5.2xlarge",
+                            "ml.g6e.2xlarge",
+                            "ml.g6.4xlarge",
+                        ],
+                    ),
                     "image_base64": apigateway.JsonSchema(
                         type=apigateway.JsonSchemaType.STRING,
                     ),
