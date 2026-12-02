@@ -1,7 +1,11 @@
 const MAX_IMAGE_BYTES = 6 * 1024 * 1024; // 6 MB (safe for API Gateway 10 MB limit after base64)
 const POLL_INTERVAL_MS = 10000;
+const AUTH_STORAGE_KEY = "vidgen_cognito_tokens";
+const PKCE_VERIFIER_KEY = "vidgen_pkce_verifier";
+const OAUTH_STATE_KEY = "vidgen_oauth_state";
 
 let apiBaseUrl = "";
+let authConfig = null; // { cognitoDomain, cognitoClientId, redirectUri }
 let selectedImage = null; // { filename, base64 }
 let activeJobId = null;
 let pollTimer = null;
@@ -9,6 +13,13 @@ let pollTimer = null;
 const els = {
   apiStatus: document.getElementById("apiStatus"),
   apiStatusText: document.getElementById("apiStatusText"),
+  userChip: document.getElementById("userChip"),
+  userEmail: document.getElementById("userEmail"),
+  signOutBtn: document.getElementById("signOutBtn"),
+  authGate: document.getElementById("authGate"),
+  authError: document.getElementById("authError"),
+  googleSignInBtn: document.getElementById("googleSignInBtn"),
+  workspace: document.getElementById("workspace"),
   userPrompt: document.getElementById("userPrompt"),
   finalPrompt: document.getElementById("finalPrompt"),
   instanceType: document.getElementById("instanceType"),
@@ -63,17 +74,214 @@ function setStatusBadge(status) {
   els.jobStatusBadge.classList.remove("hidden");
 }
 
-async function apiFetch(path, options = {}) {
+function base64UrlEncode(bytes) {
+  let binary = "";
+  for (const b of bytes) binary += String.fromCharCode(b);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function generateRandomString(byteLength = 32) {
+  const bytes = new Uint8Array(byteLength);
+  crypto.getRandomValues(bytes);
+  return base64UrlEncode(bytes);
+}
+
+async function computePkceChallenge(verifier) {
+  const data = new TextEncoder().encode(verifier);
+  const digest = await crypto.subtle.digest("SHA-256", data);
+  return base64UrlEncode(new Uint8Array(digest));
+}
+
+function decodeJwtPayload(token) {
+  try {
+    const part = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = part + "=".repeat((4 - (part.length % 4)) % 4);
+    const json = decodeURIComponent(
+      atob(padded)
+        .split("")
+        .map((c) => "%" + ("00" + c.charCodeAt(0).toString(16)).slice(-2))
+        .join("")
+    );
+    return JSON.parse(json);
+  } catch {
+    return null;
+  }
+}
+
+function getStoredTokens() {
+  try {
+    const raw = sessionStorage.getItem(AUTH_STORAGE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveTokens(tokenResp, existingRefreshToken = null) {
+  const expiresIn = Number(tokenResp.expires_in || 3600);
+  const tokens = {
+    id_token: tokenResp.id_token,
+    access_token: tokenResp.access_token,
+    refresh_token: tokenResp.refresh_token || existingRefreshToken || null,
+    expires_at: Date.now() + expiresIn * 1000,
+  };
+  sessionStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(tokens));
+  return tokens;
+}
+
+function clearTokens() {
+  sessionStorage.removeItem(AUTH_STORAGE_KEY);
+  sessionStorage.removeItem(PKCE_VERIFIER_KEY);
+  sessionStorage.removeItem(OAUTH_STATE_KEY);
+}
+
+function showAuthGate(errorMsg = "") {
+  stopPolling();
+  els.workspace.classList.add("hidden");
+  els.userChip.classList.add("hidden");
+  els.authGate.classList.remove("hidden");
+  if (errorMsg) {
+    els.authError.textContent = errorMsg;
+    els.authError.classList.remove("hidden");
+  } else {
+    els.authError.textContent = "";
+    els.authError.classList.add("hidden");
+  }
+}
+
+function showAuthenticatedUi(idToken) {
+  const claims = decodeJwtPayload(idToken) || {};
+  els.userEmail.textContent = claims.email || claims.name || "Signed in";
+  els.userChip.classList.remove("hidden");
+  els.authGate.classList.add("hidden");
+  els.workspace.classList.remove("hidden");
+}
+
+async function startGoogleSignIn() {
+  if (!authConfig) {
+    showAuthGate("Cognito configuration not loaded.");
+    return;
+  }
+  const verifier = generateRandomString(32);
+  const state = generateRandomString(16);
+  const challenge = await computePkceChallenge(verifier);
+  sessionStorage.setItem(PKCE_VERIFIER_KEY, verifier);
+  sessionStorage.setItem(OAUTH_STATE_KEY, state);
+
+  const params = new URLSearchParams({
+    identity_provider: "Google",
+    response_type: "code",
+    client_id: authConfig.cognitoClientId,
+    redirect_uri: authConfig.redirectUri,
+    scope: "openid email profile",
+    code_challenge: challenge,
+    code_challenge_method: "S256",
+    state,
+  });
+  window.location.assign(`${authConfig.cognitoDomain}/oauth2/authorize?${params.toString()}`);
+}
+
+function signOut() {
+  clearTokens();
+  if (authConfig) {
+    const params = new URLSearchParams({
+      client_id: authConfig.cognitoClientId,
+      logout_uri: authConfig.redirectUri,
+    });
+    window.location.assign(`${authConfig.cognitoDomain}/logout?${params.toString()}`);
+  } else {
+    showAuthGate();
+  }
+}
+
+async function exchangeAuthCode(code) {
+  const verifier = sessionStorage.getItem(PKCE_VERIFIER_KEY);
+  if (!verifier) {
+    throw new Error("Missing PKCE verifier. Please sign in again.");
+  }
+  const body = new URLSearchParams({
+    grant_type: "authorization_code",
+    client_id: authConfig.cognitoClientId,
+    code,
+    redirect_uri: authConfig.redirectUri,
+    code_verifier: verifier,
+  });
+  const resp = await fetch(`${authConfig.cognitoDomain}/oauth2/token`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: body.toString(),
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok || !data.id_token) {
+    throw new Error(data.error_description || data.error || "Token exchange failed.");
+  }
+  sessionStorage.removeItem(PKCE_VERIFIER_KEY);
+  sessionStorage.removeItem(OAUTH_STATE_KEY);
+  return saveTokens(data);
+}
+
+async function refreshIdToken() {
+  const tokens = getStoredTokens();
+  if (!tokens || !tokens.refresh_token || !authConfig) {
+    return null;
+  }
+  const body = new URLSearchParams({
+    grant_type: "refresh_token",
+    client_id: authConfig.cognitoClientId,
+    refresh_token: tokens.refresh_token,
+  });
+  const resp = await fetch(`${authConfig.cognitoDomain}/oauth2/token`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: body.toString(),
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok || !data.id_token) {
+    clearTokens();
+    return null;
+  }
+  const updated = saveTokens(data, tokens.refresh_token);
+  return updated.id_token;
+}
+
+async function getValidIdToken(forceRefresh = false) {
+  const tokens = getStoredTokens();
+  if (!tokens || !tokens.id_token) return null;
+  const nearExpiry = Date.now() >= (tokens.expires_at || 0) - 60000;
+  if (forceRefresh || nearExpiry) {
+    return await refreshIdToken();
+  }
+  return tokens.id_token;
+}
+
+async function apiFetch(path, options = {}, retried = false) {
   if (!apiBaseUrl) {
     throw new Error("API URL is not configured. Check config.json.");
   }
+  const token = await getValidIdToken(retried);
+  if (!token) {
+    showAuthGate("Your session expired. Please sign in again.");
+    throw new Error("Authentication required.");
+  }
+
   const resp = await fetch(`${apiBaseUrl}${path}`, {
     ...options,
     headers: {
       "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
       ...(options.headers || {}),
     },
   });
+
+  if (resp.status === 401 && !retried) {
+    const refreshed = await refreshIdToken();
+    if (refreshed) {
+      return apiFetch(path, options, true);
+    }
+    clearTokens();
+    showAuthGate("Your session expired. Please sign in again.");
+    throw new Error("Session expired. Please sign in again.");
+  }
 
   const text = await resp.text();
   let data = {};
@@ -87,8 +295,8 @@ async function apiFetch(path, options = {}) {
     const msg =
       data.error ||
       data.message ||
-      (resp.status === 403
-        ? "Access denied (403). Verify your current IP is included in allowed_ips."
+      (resp.status === 401 || resp.status === 403
+        ? "Not authorized. Please sign in with an authorized Google account."
         : `Request failed with status ${resp.status}`);
     throw new Error(msg);
   }
@@ -101,15 +309,55 @@ async function init() {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const cfg = await res.json();
     apiBaseUrl = (cfg.apiUrl || "").replace(/\/+$/, "");
-    if (!apiBaseUrl) throw new Error("Missing apiUrl in config.json");
+    if (!apiBaseUrl || !cfg.cognitoDomain || !cfg.cognitoClientId) {
+      throw new Error("Missing API or Cognito fields in config.json");
+    }
+    authConfig = {
+      cognitoDomain: cfg.cognitoDomain.replace(/\/+$/, ""),
+      cognitoClientId: cfg.cognitoClientId,
+      redirectUri: cfg.redirectUri || `${window.location.origin}/`,
+    };
 
+    const url = new URL(window.location.href);
+    const oauthError = url.searchParams.get("error");
+    const oauthErrorDesc = url.searchParams.get("error_description");
+    const authCode = url.searchParams.get("code");
+    const returnedState = url.searchParams.get("state");
+
+    if (oauthError) {
+      window.history.replaceState({}, document.title, window.location.pathname);
+      els.apiStatus.classList.add("ready");
+      els.apiStatusText.textContent = "Sign in required";
+      showAuthGate(oauthErrorDesc || oauthError);
+      return;
+    }
+
+    if (authCode) {
+      const expectedState = sessionStorage.getItem(OAUTH_STATE_KEY);
+      window.history.replaceState({}, document.title, window.location.pathname);
+      if (expectedState && returnedState !== expectedState) {
+        showAuthGate("OAuth state mismatch. Please try signing in again.");
+        return;
+      }
+      await exchangeAuthCode(authCode);
+    }
+
+    const token = await getValidIdToken();
+    if (!token) {
+      els.apiStatus.classList.add("ready");
+      els.apiStatusText.textContent = "Sign in required";
+      showAuthGate();
+      return;
+    }
+
+    showAuthenticatedUi(token);
     els.apiStatus.classList.add("ready");
     els.apiStatusText.textContent = "API Connected";
     await loadRecentJobs();
   } catch (err) {
     els.apiStatus.classList.add("error");
-    els.apiStatusText.textContent = "API Config Error";
-    showError(`Failed to load API configuration: ${err.message}`);
+    els.apiStatusText.textContent = "Auth / Config Error";
+    showAuthGate(`Initialization failed: ${err.message}`);
   }
 }
 
@@ -398,6 +646,8 @@ async function loadRecentJobs() {
 }
 
 // Event bindings
+els.googleSignInBtn.addEventListener("click", startGoogleSignIn);
+els.signOutBtn.addEventListener("click", signOut);
 els.enhanceBtn.addEventListener("click", enhancePrompt);
 els.generateBtn.addEventListener("click", generateVideo);
 els.refreshJobsBtn.addEventListener("click", loadRecentJobs);

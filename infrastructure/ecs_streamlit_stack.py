@@ -4,13 +4,16 @@ from aws_cdk import (
     aws_apigateway as apigateway,
     aws_cloudfront as cloudfront,
     aws_cloudfront_origins as origins,
+    aws_cognito as cognito,
     aws_iam as iam,
     aws_kms as kms,
     aws_lambda as lambda_,
     aws_logs as logs,
     aws_s3 as s3,
     aws_s3_deployment as s3_deployment,
+    custom_resources as cr,
     CfnOutput,
+    CustomResource,
     Duration,
     RemovalPolicy,
     Stack,
@@ -43,23 +46,23 @@ class StreamlitEcsStack(Stack):
                 ),
                 NagPackSuppression(
                     id="AwsSolutions-APIG3",
-                    reason="Access is restricted to specific client CIDRs via an API Gateway resource policy",
+                    reason="API endpoints are authenticated with a Cognito User Pools Authorizer backed by Google OAuth",
                 ),
                 NagPackSuppression(
-                    id="AwsSolutions-APIG4",
-                    reason="API access control is enforced via IP allowlist resource policy",
+                    id="AwsSolutions-COG2",
+                    reason="Authentication is federated through Google Identity Provider, which manages MFA",
                 ),
                 NagPackSuppression(
-                    id="AwsSolutions-COG4",
-                    reason="API access control is enforced via IP allowlist resource policy rather than Cognito",
+                    id="AwsSolutions-COG3",
+                    reason="Cognito Advanced Security Mode is not required for this personal/sample app",
                 ),
                 NagPackSuppression(
                     id="AwsSolutions-CFR1",
-                    reason="Geo restriction is not required for the static frontend; API access is IP-restricted",
+                    reason="Geo restriction is not required for the static frontend; API access requires Cognito auth",
                 ),
                 NagPackSuppression(
                     id="AwsSolutions-CFR2",
-                    reason="WAF is not required for static S3 frontend assets; API access is IP-restricted",
+                    reason="WAF is not required for static S3 frontend assets; API access requires Cognito auth",
                 ),
                 NagPackSuppression(
                     id="AwsSolutions-CFR3",
@@ -391,30 +394,150 @@ class StreamlitEcsStack(Stack):
             },
         )
 
-        allowed_ips_ctx = self.node.try_get_context("allowed_ips")
-        if not allowed_ips_ctx:
+        google_secret_arn = (
+            self.node.try_get_context("google_secret_arn")
+            or os.environ.get("GOOGLE_SECRET_ARN")
+        )
+        if not google_secret_arn:
             raise ValueError(
-                "No IP address provided. Please specify 'allowed_ips' in the context."
+                "Missing Google OAuth secret ARN. Provide -c google_secret_arn=arn:aws:secretsmanager:... "
+                "(or set GOOGLE_SECRET_ARN)."
             )
 
-        ip_allow_ranges = (
-            ast.literal_eval(allowed_ips_ctx)
-            if isinstance(allowed_ips_ctx, str)
-            else allowed_ips_ctx
+        allowed_emails_ctx = (
+            self.node.try_get_context("allowed_emails")
+            or os.environ.get("ALLOWED_EMAILS")
+        )
+        allowed_emails: list[str] = []
+        if allowed_emails_ctx:
+            if isinstance(allowed_emails_ctx, str):
+                trimmed = allowed_emails_ctx.strip()
+                if trimmed.startswith("["):
+                    parsed = ast.literal_eval(trimmed)
+                    allowed_emails = [str(e).strip().lower() for e in parsed if str(e).strip()]
+                else:
+                    allowed_emails = [e.strip().lower() for e in trimmed.split(",") if e.strip()]
+            elif isinstance(allowed_emails_ctx, (list, tuple)):
+                allowed_emails = [str(e).strip().lower() for e in allowed_emails_ctx if str(e).strip()]
+
+        # Cognito User Pool with Google Identity Provider
+        user_pool = cognito.UserPool(
+            self,
+            "VideoGenUserPool",
+            user_pool_name=f"{construct_id}-users",
+            self_sign_up_enabled=False,
+            sign_in_aliases=cognito.SignInAliases(email=True),
+            auto_verify=cognito.AutoVerifiedAttrs(email=True),
+            password_policy=cognito.PasswordPolicy(
+                min_length=8,
+                require_lowercase=True,
+                require_uppercase=True,
+                require_digits=True,
+                require_symbols=True,
+            ),
+            removal_policy=RemovalPolicy.DESTROY,
         )
 
-        if not ip_allow_ranges:
-            raise ValueError(
-                "No IP address provided. Please specify 'allowed_ips' in the context."
+        if allowed_emails:
+            pre_signup_fn = lambda_.Function(
+                self,
+                "PreSignUpAllowlistFunction",
+                runtime=lambda_.Runtime.PYTHON_3_12,
+                handler="handler.handler",
+                code=lambda_.Code.from_asset(os.path.join(backend_dir, "pre_signup")),
+                memory_size=128,
+                timeout=Duration.seconds(5),
+                environment={
+                    "ALLOWED_EMAILS": ",".join(allowed_emails),
+                },
+            )
+            user_pool.add_trigger(
+                cognito.UserPoolOperation.PRE_SIGN_UP, pre_signup_fn
             )
 
-        if isinstance(ip_allow_ranges, str):
-            ip_allow_ranges = [ip_allow_ranges]
+        cognito_domain = user_pool.add_domain(
+            "VideoGenCognitoDomain",
+            cognito_domain=cognito.CognitoDomainOptions(
+                domain_prefix=f"vidgen-{self.account}-{self.region}".lower(),
+            ),
+        )
 
-        if "0.0.0.0/0" in ip_allow_ranges:
-            raise ValueError(
-                "Wildcard IP (0.0.0.0/0) is not allowed. Please specify a specific IP address."
+        # Custom resource reads nested {"web": {"client_id", "client_secret"}} from Secrets Manager
+        # directly at deploy time without exposing credentials in CloudFormation templates.
+        google_idp_role = iam.Role(
+            self,
+            "GoogleIdpSyncLambdaRole",
+            assumed_by=iam.ServicePrincipal("lambda.amazonaws.com"),
+            managed_policies=[
+                iam.ManagedPolicy.from_aws_managed_policy_name(
+                    "service-role/AWSLambdaBasicExecutionRole"
+                )
+            ],
+        )
+        google_idp_role.add_to_policy(
+            iam.PolicyStatement(
+                actions=["secretsmanager:GetSecretValue"],
+                resources=[google_secret_arn, f"{google_secret_arn}-*"],
             )
+        )
+        google_idp_role.add_to_policy(
+            iam.PolicyStatement(
+                actions=[
+                    "cognito-idp:CreateIdentityProvider",
+                    "cognito-idp:UpdateIdentityProvider",
+                    "cognito-idp:DeleteIdentityProvider",
+                    "cognito-idp:DescribeIdentityProvider",
+                ],
+                resources=[user_pool.user_pool_arn],
+            )
+        )
+
+        google_idp_fn = lambda_.Function(
+            self,
+            "GoogleIdpSyncFunction",
+            runtime=lambda_.Runtime.PYTHON_3_12,
+            handler="handler.handler",
+            code=lambda_.Code.from_asset(os.path.join(backend_dir, "google_idp")),
+            role=google_idp_role,
+            memory_size=128,
+            timeout=Duration.seconds(30),
+        )
+
+        google_idp_provider = cr.Provider(
+            self,
+            "GoogleIdpProvider",
+            on_event_handler=google_idp_fn,
+        )
+
+        google_provider = CustomResource(
+            self,
+            "GoogleIdentityProvider",
+            service_token=google_idp_provider.service_token,
+            properties={
+                "UserPoolId": user_pool.user_pool_id,
+                "SecretArn": google_secret_arn,
+            },
+        )
+
+        user_pool_client = user_pool.add_client(
+            "VideoGenWebClient",
+            generate_secret=False,
+            supported_identity_providers=[
+                cognito.UserPoolClientIdentityProvider.GOOGLE,
+            ],
+            o_auth=cognito.OAuthSettings(
+                flows=cognito.OAuthFlows(authorization_code_grant=True),
+                scopes=[
+                    cognito.OAuthScope.OPENID,
+                    cognito.OAuthScope.EMAIL,
+                    cognito.OAuthScope.PROFILE,
+                ],
+                callback_urls=[f"{frontend_origin}/"],
+                logout_urls=[f"{frontend_origin}/"],
+            ),
+            prevent_user_existence_errors=True,
+        )
+        user_pool_client.node.add_dependency(google_provider)
 
         api_access_log_group = logs.LogGroup(
             self,
@@ -424,32 +547,15 @@ class StreamlitEcsStack(Stack):
             encryption_key=shared_key,
         )
 
-        api_resource_policy = iam.PolicyDocument(
-            statements=[
-                iam.PolicyStatement(
-                    effect=iam.Effect.ALLOW,
-                    principals=[iam.AnyPrincipal()],
-                    actions=["execute-api:Invoke"],
-                    resources=["execute-api:/*"],
-                    conditions={
-                        "IpAddress": {
-                            "aws:SourceIp": ip_allow_ranges,
-                        }
-                    },
-                )
-            ]
-        )
-
         api = apigateway.RestApi(
             self,
             "VideoGenApi",
             rest_api_name="VideoGenerationApi",
             cloud_watch_role=True,
-            policy=api_resource_policy,
             default_cors_preflight_options=apigateway.CorsOptions(
                 allow_origins=[frontend_origin],
                 allow_methods=["GET", "POST", "OPTIONS"],
-                allow_headers=["Content-Type"],
+                allow_headers=["Content-Type", "Authorization"],
             ),
             deploy_options=apigateway.StageOptions(
                 stage_name="prod",
@@ -466,13 +572,13 @@ class StreamlitEcsStack(Stack):
         if api_account:
             api.deployment_stage.node.add_dependency(api_account)
 
-        # Return CORS headers on API Gateway 4xx/5xx responses (e.g. 403 IP deny)
+        # Return CORS headers on API Gateway 4xx/5xx responses (e.g. 401 Unauthorized)
         api.add_gateway_response(
             "Default4xxCors",
             type=apigateway.ResponseType.DEFAULT_4_XX,
             response_headers={
                 "Access-Control-Allow-Origin": f"'{frontend_origin}'",
-                "Access-Control-Allow-Headers": "'Content-Type'",
+                "Access-Control-Allow-Headers": "'Content-Type,Authorization'",
             },
         )
         api.add_gateway_response(
@@ -480,8 +586,14 @@ class StreamlitEcsStack(Stack):
             type=apigateway.ResponseType.DEFAULT_5_XX,
             response_headers={
                 "Access-Control-Allow-Origin": f"'{frontend_origin}'",
-                "Access-Control-Allow-Headers": "'Content-Type'",
+                "Access-Control-Allow-Headers": "'Content-Type,Authorization'",
             },
+        )
+
+        cognito_authorizer = apigateway.CognitoUserPoolsAuthorizer(
+            self,
+            "CognitoAuthorizer",
+            cognito_user_pools=[user_pool],
         )
 
         request_validator = apigateway.RequestValidator(
@@ -540,11 +652,13 @@ class StreamlitEcsStack(Stack):
             ),
         )
 
-        # Separate REST API endpoints
+        # Separate REST API endpoints protected by Cognito Authorizer
         enhance_resource = api.root.add_resource("enhance-prompt")
         enhance_resource.add_method(
             "POST",
             apigateway.LambdaIntegration(enhance_prompt_fn),
+            authorizer=cognito_authorizer,
+            authorization_type=apigateway.AuthorizationType.COGNITO,
             request_validator=request_validator,
             request_models={"application/json": prompt_model},
         )
@@ -553,6 +667,8 @@ class StreamlitEcsStack(Stack):
         generate_resource.add_method(
             "POST",
             apigateway.LambdaIntegration(generate_video_fn),
+            authorizer=cognito_authorizer,
+            authorization_type=apigateway.AuthorizationType.COGNITO,
             request_validator=request_validator,
             request_models={"application/json": generate_model},
         )
@@ -561,6 +677,8 @@ class StreamlitEcsStack(Stack):
         jobs_resource.add_method(
             "GET",
             apigateway.LambdaIntegration(job_status_fn),
+            authorizer=cognito_authorizer,
+            authorization_type=apigateway.AuthorizationType.COGNITO,
             request_validator=request_validator,
         )
 
@@ -568,18 +686,26 @@ class StreamlitEcsStack(Stack):
         job_item_resource.add_method(
             "GET",
             apigateway.LambdaIntegration(job_status_fn),
+            authorizer=cognito_authorizer,
+            authorization_type=apigateway.AuthorizationType.COGNITO,
             request_validator=request_validator,
             request_parameters={"method.request.path.job_name": True},
         )
 
-        # Deploy static frontend + generated config.json with API URL to S3
+        # Deploy static frontend + generated config.json with API & Cognito settings
         s3_deployment.BucketDeployment(
             self,
             "DeployFrontend",
             sources=[
                 s3_deployment.Source.asset(frontend_dir),
                 s3_deployment.Source.json_data(
-                    "config.json", {"apiUrl": api.url.rstrip("/")}
+                    "config.json",
+                    {
+                        "apiUrl": api.url.rstrip("/"),
+                        "cognitoDomain": cognito_domain.base_url(),
+                        "cognitoClientId": user_pool_client.user_pool_client_id,
+                        "redirectUri": f"{frontend_origin}/",
+                    },
                 ),
             ],
             destination_bucket=frontend_bucket,
@@ -589,5 +715,16 @@ class StreamlitEcsStack(Stack):
 
         CfnOutput(self, "FrontendURL", value=frontend_origin)
         CfnOutput(self, "ApiURL", value=api.url)
+        CfnOutput(self, "CognitoUserPoolId", value=user_pool.user_pool_id)
+        CfnOutput(
+            self,
+            "GoogleAuthorizedRedirectURI",
+            value=f"{cognito_domain.base_url()}/oauth2/idpresponse",
+        )
+        CfnOutput(
+            self,
+            "GoogleAuthorizedOrigin",
+            value=cognito_domain.base_url(),
+        )
         CfnOutput(self, "InputBucketName", value=input_bucket.bucket_name)
         CfnOutput(self, "OutputBucketName", value=output_bucket.bucket_name)

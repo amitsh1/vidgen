@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# AWS CDK
+cdk.out/
+.cdk.staging/
+cdk.context.json
+
+# Secrets & local config
+.env
+.env.*
+client_secret_*.json
+frontend/config.json
+
+# Temp & generated artifacts
+temp/
+*.log
+
+# OS & editors
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
